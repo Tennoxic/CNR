@@ -1,0 +1,19 @@
+name: cnr_router
+description: CNR desktop Router daemon and local control CLI.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  args: ^2.7.0
+  cnr_protocol:
+    path: ../../packages/protocol
+  crypto: ^3.0.7
+  path: ^1.9.1
+  qr: ^3.0.2
+  shelf: ^1.4.2
+
+dev_dependencies:
+  test: ^1.31.1

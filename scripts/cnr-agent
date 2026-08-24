@@ -1,0 +1,370 @@
+#!/usr/bin/env bash
+
+# CNR agent bootstrap and Router lifecycle helper.
+#
+# This script is intentionally small and POSIX-oriented. It owns only the
+# local Router process and never exposes the Router HTTP port publicly.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ROOT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+RUNTIME_DIR="$ROOT_DIR/.cnr/runtime"
+SETUP_MARKER="$RUNTIME_DIR/setup.ok"
+PID_FILE="$RUNTIME_DIR/router.pid"
+META_FILE="$RUNTIME_DIR/router.meta"
+LOG_FILE="$RUNTIME_DIR/router.log"
+
+DART_BIN="${CNR_DART_BIN:-dart}"
+
+detect_router_host() {
+  if command -v ip >/dev/null 2>&1; then
+    local route_host
+    route_host="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") {print $(i + 1); exit}}')"
+    if [ -n "$route_host" ]; then
+      printf '%s' "$route_host"
+      return 0
+    fi
+  fi
+  if command -v hostname >/dev/null 2>&1; then
+    local interface_host
+    interface_host="$(hostname -I 2>/dev/null | tr ' ' '\n' | awk 'NF && $1 !~ /^127\./ && $1 !~ /^169\.254\./ {print; exit}')"
+    if [ -n "$interface_host" ]; then
+      printf '%s' "$interface_host"
+      return 0
+    fi
+  fi
+  printf '127.0.0.1'
+}
+
+ROUTER_HOST="${CNR_ROUTER_HOST:-$(detect_router_host)}"
+ROUTER_PORT="${CNR_ROUTER_PORT:-39271}"
+DATA_PATH="${CNR_DATA_PATH:-.cnr/router.json}"
+QR_OUTPUT="${CNR_QR_OUTPUT:-.cnr/pairing.svg}"
+
+if [ "${DATA_PATH#/}" = "$DATA_PATH" ]; then
+  DATA_PATH="$ROOT_DIR/$DATA_PATH"
+fi
+if [ "${QR_OUTPUT#/}" = "$QR_OUTPUT" ]; then
+  QR_OUTPUT="$ROOT_DIR/$QR_OUTPUT"
+fi
+
+mkdir -p "$RUNTIME_DIR" "$(dirname -- "$DATA_PATH")" "$(dirname -- "$QR_OUTPUT")"
+
+die() {
+  printf 'status=error\ncode=%s\nmessage=%s\n' "$1" "$2" >&2
+  exit 1
+}
+
+require_dart() {
+  if ! command -v "$DART_BIN" >/dev/null 2>&1; then
+    die 'dart_missing' 'Dart is required. Install Dart 3.13 or newer and retry.'
+  fi
+}
+
+run_cnr() {
+  (
+    cd "$ROOT_DIR"
+    "$DART_BIN" run apps/router/bin/cnr.dart "$@"
+  )
+}
+
+router_ping_at() {
+  local host="$1"
+  run_cnr router ping \
+    --data "$DATA_PATH" \
+    --host "$host" \
+    --port "$ROUTER_PORT" \
+    >/dev/null 2>&1
+}
+
+router_ping() {
+  router_ping_at "$ROUTER_HOST"
+}
+
+unmanaged_router_is_reachable() {
+  router_ping || {
+    [ "$ROUTER_HOST" = '127.0.0.1' ] || router_ping_at '127.0.0.1'
+  }
+}
+
+pid_is_alive() {
+  local pid="$1"
+  local state
+  state="$(ps -p "$pid" -o stat= 2>/dev/null | tr -d '[:space:]')"
+  if [ -n "$state" ]; then
+    case "$state" in
+      Z*) return 1 ;;
+      *) return 0 ;;
+    esac
+  fi
+  kill -0 "$pid" >/dev/null 2>&1
+}
+
+managed_pid() {
+  [ -f "$PID_FILE" ] || return 1
+  local pid
+  pid="$(sed -n '1p' "$PID_FILE")"
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  if pid_is_alive "$pid"; then
+    printf '%s' "$pid"
+    return 0
+  fi
+  return 1
+}
+
+managed_router_is_reachable() {
+  managed_pid >/dev/null 2>&1 && router_ping
+}
+
+write_metadata() {
+  local pid="$1"
+  umask 077
+  {
+    printf 'pid=%s\n' "$pid"
+    printf 'host=%s\n' "$ROUTER_HOST"
+    printf 'port=%s\n' "$ROUTER_PORT"
+    printf 'data_path=%s\n' "$DATA_PATH"
+    printf 'qr_output=%s\n' "$QR_OUTPUT"
+  } > "$META_FILE"
+}
+
+pairing_expiry_from_log() {
+  [ -f "$LOG_FILE" ] || return 0
+  sed -n \
+    -e 's/.*"pairing_expires_at": "\([^"]*\)".*/\1/p' \
+    -e 's/.*"expires_at": "\([^"]*\)".*/\1/p' \
+    "$LOG_FILE" | tail -n 1
+}
+
+router_url_from_log() {
+  [ -f "$LOG_FILE" ] || return 0
+  sed -n 's/.*"router_url": "\([^"]*\)".*/\1/p' "$LOG_FILE" | tail -n 1
+}
+
+wait_for_router() {
+  local attempts=0
+  while [ "$attempts" -lt 40 ]; do
+    if router_ping && grep -q '"status": "ready"' "$LOG_FILE" && [ -s "$QR_OUTPUT" ]; then
+      return 0
+    fi
+    if ! managed_pid >/dev/null 2>&1; then
+      return 1
+    fi
+    attempts=$((attempts + 1))
+    sleep 0.25
+  done
+  return 1
+}
+
+start_managed_router() {
+  require_dart
+
+  if managed_router_is_reachable; then
+    if ! wait_for_router; then
+      printf 'status=router_starting\n'
+      printf 'message=The managed Router is reachable but has not completed startup. Retry shortly.\n'
+      exit 1
+    fi
+    printf 'status=ready\n'
+    printf 'router=running\n'
+    printf 'router_pid=%s\n' "$(managed_pid)"
+    printf 'router_host=%s\nrouter_port=%s\n' "$ROUTER_HOST" "$ROUTER_PORT"
+    printf 'pairing_qr_path=%s\n' "$QR_OUTPUT"
+    expiry="$(pairing_expiry_from_log || true)"
+    if [ -n "$expiry" ]; then
+      printf 'pairing_expires_at=%s\n' "$expiry"
+    fi
+    return 0
+  fi
+
+  if unmanaged_router_is_reachable; then
+    printf 'status=router_already_running\n'
+    printf 'message=A Router is already reachable but is not managed by cnr-agent. Stop it manually, then run cnr-agent ensure.\n'
+    exit 3
+  fi
+
+  rm -f "$PID_FILE" "$META_FILE" "$LOG_FILE"
+  local router_args=(
+    "$DART_BIN" run apps/router/bin/cnr.dart router start
+    --data "$DATA_PATH"
+    --host "$ROUTER_HOST"
+    --port "$ROUTER_PORT"
+    --qr-output "$QR_OUTPUT"
+  )
+  if [ -n "${CNR_ADVERTISE_HOST:-}" ]; then
+    router_args+=(--advertise-host "$CNR_ADVERTISE_HOST")
+  fi
+  umask 077
+  (
+    cd "$ROOT_DIR"
+    if command -v setsid >/dev/null 2>&1; then
+      setsid bash -c 'trap - HUP INT TERM; exec "$@"' cnr-router \
+        "${router_args[@]}" \
+        > "$LOG_FILE" 2>&1 < /dev/null &
+    else
+      nohup bash -c 'trap - HUP INT TERM; exec "$@"' cnr-router \
+        "${router_args[@]}" \
+        > "$LOG_FILE" 2>&1 < /dev/null &
+    fi
+    printf '%s\n' "$!" > "$PID_FILE"
+  )
+  write_metadata "$(sed -n '1p' "$PID_FILE")"
+
+  if ! wait_for_router; then
+    printf 'status=router_start_failed\n'
+    printf 'message=The Router did not become ready. Inspect the local log at %s.\n' "$LOG_FILE"
+    exit 1
+  fi
+  printf 'status=ready\n'
+  printf 'router=running\n'
+  printf 'router_pid=%s\n' "$(sed -n '1p' "$PID_FILE")"
+  printf 'router_host=%s\nrouter_port=%s\n' "$ROUTER_HOST" "$ROUTER_PORT"
+  printf 'pairing_qr_path=%s\n' "$QR_OUTPUT"
+  expiry="$(pairing_expiry_from_log || true)"
+  if [ -n "$expiry" ]; then
+    printf 'pairing_expires_at=%s\n' "$expiry"
+  fi
+}
+
+setup_dependencies() {
+  require_dart
+  printf 'status=setup_started\n'
+  for package in packages/protocol apps/router; do
+    printf 'dependency_package=%s\n' "$package"
+    (
+      cd "$ROOT_DIR/$package"
+      "$DART_BIN" pub get
+    )
+  done
+  date -u '+%Y-%m-%dT%H:%M:%SZ' > "$SETUP_MARKER"
+  printf 'status=setup_ready\n'
+  printf 'message=Direct LAN Router dependencies are ready.\n'
+}
+
+ensure_runtime() {
+  if [ ! -s "$SETUP_MARKER" ]; then
+    setup_dependencies
+  fi
+  start_managed_router
+}
+
+show_status() {
+  require_dart
+  printf 'project_root=%s\n' "$ROOT_DIR"
+  printf 'data_path=%s\n' "$DATA_PATH"
+  printf 'qr_output=%s\n' "$QR_OUTPUT"
+  if managed_router_is_reachable; then
+    printf 'status=ready\n'
+    printf 'router=running\nrouter_pid=%s\n' "$(managed_pid)"
+  elif unmanaged_router_is_reachable; then
+    printf 'status=router_already_running\nmanaged=false\n'
+  else
+    printf 'status=router_stopped\n'
+  fi
+  if [ -s "$QR_OUTPUT" ]; then
+    printf 'pairing_qr_exists=true\n'
+  else
+    printf 'pairing_qr_exists=false\n'
+  fi
+}
+
+refresh_qr() {
+  require_dart
+  if ! managed_router_is_reachable; then
+    start_managed_router >/dev/null
+  fi
+  if ! managed_router_is_reachable; then
+    die 'router_unavailable' 'The managed Router is not reachable.'
+  fi
+  local temporary_output expiry
+  local router_url
+  router_url="$(router_url_from_log || true)"
+  if [ -z "$router_url" ]; then
+    die 'router_url_unavailable' 'The managed Router did not publish a LAN pairing URL.'
+  fi
+  temporary_output="$(mktemp "$RUNTIME_DIR/pair-code.XXXXXX")"
+  if ! run_cnr device pair-code \
+    --data "$DATA_PATH" \
+    --router-url "$router_url" \
+    --qr-output "$QR_OUTPUT" \
+    > "$temporary_output"; then
+    rm -f "$temporary_output"
+    die 'qr_generation_failed' 'The Router could not generate a pairing QR.'
+  fi
+  expiry="$(sed -n 's/.*"expires_at": "\([^"]*\)".*/\1/p' "$temporary_output" | tail -n 1)"
+  rm -f "$temporary_output"
+  printf 'status=pairing_waiting_user\n'
+  printf 'pairing_qr_path=%s\n' "$QR_OUTPUT"
+  if [ -n "$expiry" ]; then
+    printf 'pairing_expires_at=%s\n' "$expiry"
+  fi
+}
+
+stop_managed_router() {
+  local pid
+  if ! pid="$(managed_pid)"; then
+    rm -f "$PID_FILE" "$META_FILE"
+    printf 'status=router_stopped\n'
+    return 0
+  fi
+  # The Dart CLI listens to both signals. SIGINT is used first because some
+  # host supervisors preserve SIGTERM as an ignored signal for detached jobs.
+  kill -INT "$pid" >/dev/null 2>&1 || true
+  local attempts=0
+  while pid_is_alive "$pid" && [ "$attempts" -lt 20 ]; do
+    attempts=$((attempts + 1))
+    sleep 0.1
+  done
+  if pid_is_alive "$pid"; then
+    kill -KILL "$pid" >/dev/null 2>&1 || true
+    attempts=0
+    while pid_is_alive "$pid" && [ "$attempts" -lt 20 ]; do
+      attempts=$((attempts + 1))
+      sleep 0.1
+    done
+    if pid_is_alive "$pid"; then
+      die 'router_stop_failed' 'The managed Router did not stop after the graceful and forced shutdown attempts.'
+    fi
+    rm -f "$PID_FILE" "$META_FILE"
+    printf 'status=router_stopped\nshutdown=forced\n'
+    return 0
+  fi
+  rm -f "$PID_FILE" "$META_FILE"
+  printf 'status=router_stopped\n'
+}
+
+usage() {
+  cat <<'EOF'
+CNR agent lifecycle helper
+
+Usage:
+  scripts/cnr-agent setup
+  scripts/cnr-agent ensure
+  scripts/cnr-agent start
+  scripts/cnr-agent status
+  scripts/cnr-agent qr
+  scripts/cnr-agent stop
+
+Configuration:
+  CNR_DATA_PATH       Router store path (default: .cnr/router.json)
+  CNR_QR_OUTPUT       Pairing QR path (default: .cnr/pairing.svg)
+  CNR_ROUTER_HOST     LAN IPv4 bind host (auto-detected when unset)
+  CNR_ROUTER_PORT     Local Router port (default: 39271)
+  CNR_ADVERTISE_HOST  Optional QR host override
+EOF
+}
+
+command="${1:-}"
+case "$command" in
+  setup) setup_dependencies ;;
+  ensure) ensure_runtime ;;
+  start) start_managed_router ;;
+  status) show_status ;;
+  qr) refresh_qr ;;
+  stop) stop_managed_router ;;
+  -h|--help|help|'') usage ;;
+  *) usage; die 'invalid_command' "Unknown command: $command" ;;
+esac

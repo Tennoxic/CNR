@@ -1,0 +1,31 @@
+# Dart and Flutter generated state
+**/.dart_tool/
+**/.packages
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/.metadata
+**/build/
+**/coverage/
+**/doc/api/
+**/GeneratedPluginRegistrant.java
+**/gradle-wrapper.jar
+
+# IDE and local machine files
+**/.idea/
+**/.vscode/
+**/*.iml
+**/local.properties
+.DS_Store
+
+# Local CNR state and credentials
+.cnr/
+local/
+secrets/
+**/key.properties
+**/*.jks
+**/*.keystore
+
+# Logs and temporary files
+*.log
+*.tmp
+*.swp

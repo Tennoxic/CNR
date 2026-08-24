@@ -1,0 +1,10 @@
+name: cnr_protocol
+description: Shared CNR task, schedule, sync, and API protocol models.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.13.0
+
+dev_dependencies:
+  test: ^1.31.1
