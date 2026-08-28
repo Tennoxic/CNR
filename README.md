@@ -43,6 +43,10 @@ Git and must never be committed.
 - Bash on a POSIX-like desktop host.
 - A trusted Wi-Fi/LAN shared by the desktop and Android phone.
 
+On Windows, use Git Bash to run the lifecycle helper. It detects the active
+LAN IPv4 address through the Windows network tools and manages the Router
+process tree so Dart child processes do not remain orphaned.
+
 Check the local toolchain before building:
 
 ```bash
@@ -155,6 +159,10 @@ Run the relevant checks after changes:
 The real-device checks are important before a release: QR scanning, Android
 notification permission, notification delivery with the app closed, reboot
 rescheduling, Router restart, and synchronization after a LAN interruption.
+
+Run the lifecycle helper regression check from Git Bash with:
+
+    bash scripts/cnr-agent-test.sh
 
 ## Known limitations
 

@@ -17,12 +17,40 @@ LOG_FILE="$RUNTIME_DIR/router.log"
 
 DART_BIN="${CNR_DART_BIN:-dart}"
 
+is_windows_host() {
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 detect_router_host() {
   if command -v ip >/dev/null 2>&1; then
     local route_host
     route_host="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") {print $(i + 1); exit}}')"
     if [ -n "$route_host" ]; then
       printf '%s' "$route_host"
+      return 0
+    fi
+  fi
+  if command -v ipconfig.exe >/dev/null 2>&1; then
+    local windows_host
+    windows_host="$(
+      ipconfig.exe 2>/dev/null |
+        tr -d '\r' |
+        LC_ALL=C awk -F': ' '
+          tolower($0) ~ /ipv4|ip address/ {
+            value=$NF
+            gsub(/[^0-9.]/, "", value)
+            if (value ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && value !~ /^127\./ && value !~ /^169\.254\./ && value != "0.0.0.0") {
+              print value
+              exit
+            }
+          }
+        '
+    )"
+    if [ -n "$windows_host" ]; then
+      printf '%s' "$windows_host"
       return 0
     fi
   fi
@@ -69,6 +97,21 @@ run_cnr() {
   )
 }
 
+windows_router_pid() {
+  local pid
+  pid="$(
+    powershell.exe -NoProfile -NonInteractive -Command \
+      "Get-CimInstance Win32_Process | Where-Object { \$_.Name -eq 'dart.exe' -and \$_.CommandLine -match 'apps/router/bin/cnr\.dart router start' -and \$_.CommandLine -match '--port $ROUTER_PORT' } | Sort-Object ProcessId -Descending | Select-Object -First 1 -ExpandProperty ProcessId" \
+      2>/dev/null |
+      tr -d '\r' |
+      awk 'NF { print; exit }'
+  )"
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  printf '%s' "$pid"
+}
+
 router_ping_at() {
   local host="$1"
   run_cnr router ping \
@@ -83,13 +126,31 @@ router_ping() {
 }
 
 unmanaged_router_is_reachable() {
-  router_ping || {
-    [ "$ROUTER_HOST" = '127.0.0.1' ] || router_ping_at '127.0.0.1'
-  }
+  if router_ping; then
+    return 0
+  fi
+  if [ "$ROUTER_HOST" = '127.0.0.1' ]; then
+    return 1
+  fi
+  router_ping_at '127.0.0.1'
 }
 
 pid_is_alive() {
   local pid="$1"
+  if is_windows_host; then
+    local process_list
+    local quoted_pid
+    process_list="$(
+      MSYS_NO_PATHCONV=1 tasklist.exe /FI "PID eq $pid" /NH /FO CSV 2>/dev/null |
+        tr -d '\r' ||
+        true
+    )"
+    quoted_pid="\"$pid\""
+    case "$process_list" in
+      *"$quoted_pid"*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
   local state
   state="$(ps -p "$pid" -o stat= 2>/dev/null | tr -d '[:space:]')"
   if [ -n "$state" ]; then
@@ -209,7 +270,26 @@ start_managed_router() {
         "${router_args[@]}" \
         > "$LOG_FILE" 2>&1 < /dev/null &
     fi
-    printf '%s\n' "$!" > "$PID_FILE"
+    if is_windows_host; then
+      local windows_pid=''
+      local attempts=0
+      while [ "$attempts" -lt 40 ]; do
+        windows_pid="$(windows_router_pid || true)"
+        if [ -n "$windows_pid" ]; then
+          break
+        fi
+        attempts=$((attempts + 1))
+        sleep 0.25
+      done
+      if [ -z "$windows_pid" ]; then
+        printf 'status=router_start_failed\n'
+        printf 'message=The Windows Router process could not be identified. Inspect the local log at %s.\n' "$LOG_FILE"
+        exit 1
+      fi
+      printf '%s\n' "$windows_pid" > "$PID_FILE"
+    else
+      printf '%s\n' "$!" > "$PID_FILE"
+    fi
   )
   write_metadata "$(sed -n '1p' "$PID_FILE")"
 
@@ -310,6 +390,22 @@ stop_managed_router() {
     printf 'status=router_stopped\n'
     return 0
   fi
+  if is_windows_host; then
+    # MSYS signal delivery can orphan the Windows Dart child process. Use the
+    # Windows process tree so both dart.exe and dartvm.exe are terminated.
+    MSYS_NO_PATHCONV=1 taskkill.exe /PID "$pid" /T /F >/dev/null 2>&1 || true
+    local attempts=0
+    while pid_is_alive "$pid" && [ "$attempts" -lt 20 ]; do
+      attempts=$((attempts + 1))
+      sleep 0.1
+    done
+    if pid_is_alive "$pid"; then
+      die 'router_stop_failed' 'The Windows Router process did not stop after process-tree termination.'
+    fi
+    rm -f "$PID_FILE" "$META_FILE"
+    printf 'status=router_stopped\nshutdown=forced\n'
+    return 0
+  fi
   # The Dart CLI listens to both signals. SIGINT is used first because some
   # host supervisors preserve SIGTERM as an ignored signal for detached jobs.
   kill -INT "$pid" >/dev/null 2>&1 || true
@@ -356,6 +452,10 @@ Configuration:
   CNR_ADVERTISE_HOST  Optional QR host override
 EOF
 }
+
+if [ "$BASH_SOURCE" != "$0" ]; then
+  return 0
+fi
 
 command="${1:-}"
 case "$command" in

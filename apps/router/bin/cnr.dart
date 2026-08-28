@@ -76,10 +76,9 @@ Future<void> _runRouter(
       final server = RouterServer(service);
       final host = _option(arguments, '--host') ?? '127.0.0.1';
       final port = int.tryParse(_option(arguments, '--port') ?? '') ?? 39271;
-      final signals = <Future<ProcessSignal>>[
-        ProcessSignal.sigint.watch().first,
-        ProcessSignal.sigterm.watch().first,
-      ];
+      final signals = routerShutdownSignals()
+          .map((signal) => signal.watch().first)
+          .toList(growable: false);
       final instance = await server.start(host: host, port: port);
       try {
         final pairing = await service.createPairingCode();
