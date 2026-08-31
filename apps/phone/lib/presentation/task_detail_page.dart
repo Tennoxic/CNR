@@ -5,10 +5,18 @@ import '../domain/task.dart';
 import 'task_form_page.dart';
 
 class TaskDetailPage extends StatefulWidget {
-  const TaskDetailPage({required this.service, required this.task, super.key});
+  const TaskDetailPage({
+    required this.service,
+    required this.task,
+    this.locked = false,
+    this.onCompleted,
+    super.key,
+  });
 
   final TaskService service;
   final Task task;
+  final bool locked;
+  final Future<void> Function(Task task)? onCompleted;
 
   @override
   State<TaskDetailPage> createState() => _TaskDetailPageState();
@@ -19,7 +27,12 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
   bool _busy = false;
 
   Future<void> _complete() async {
-    await _runAction(() => widget.service.completeTask(_task));
+    await _runAction(() async {
+      final original = _task;
+      final completed = await widget.service.completeTask(original);
+      await widget.onCompleted?.call(original);
+      return completed;
+    });
   }
 
   Future<void> _snooze() async {
@@ -75,13 +88,14 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
   @override
   Widget build(BuildContext context) {
     final localizations = MaterialLocalizations.of(context);
-    final nextReminder = nextTaskOccurrence(_task);
+    final nextReminder = widget.locked ? null : nextTaskOccurrence(_task);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Task details'),
         actions: [
-          if (_task.status != TaskStatus.completed &&
+          if (!widget.locked &&
+              _task.status != TaskStatus.completed &&
               _task.status != TaskStatus.cancelled)
             IconButton(
               tooltip: 'Edit task',
@@ -105,7 +119,11 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
                 ListTile(
                   leading: const Icon(Icons.info_outline),
                   title: const Text('Status'),
-                  subtitle: Text(_statusLabel(_task.status)),
+                  subtitle: Text(
+                    widget.locked
+                        ? 'Locked until the previous task is complete'
+                        : _statusLabel(_task.status),
+                  ),
                 ),
                 if (nextReminder != null) ...[
                   const Divider(height: 1),
@@ -122,7 +140,8 @@ class _TaskDetailPageState extends State<TaskDetailPage> {
             ),
           ),
           const SizedBox(height: 28),
-          if (_task.status != TaskStatus.completed &&
+          if (!widget.locked &&
+              _task.status != TaskStatus.completed &&
               _task.status != TaskStatus.cancelled) ...[
             FilledButton.icon(
               onPressed: _busy ? null : _complete,

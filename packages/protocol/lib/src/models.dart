@@ -157,6 +157,9 @@ class Task {
     this.priority = TaskPriority.normal,
     this.source = TaskSource.codex,
     this.metadata = const <String, String>{},
+    this.queueId,
+    this.queuePosition,
+    this.availableAt,
     this.completedAt,
     this.version = 1,
   });
@@ -172,6 +175,9 @@ class Task {
   final DateTime? completedAt;
   final List<TaskSchedule> schedules;
   final Map<String, String> metadata;
+  final String? queueId;
+  final int? queuePosition;
+  final DateTime? availableAt;
   final int version;
 
   Task copyWith({
@@ -186,6 +192,10 @@ class Task {
     bool clearCompletedAt = false,
     List<TaskSchedule>? schedules,
     Map<String, String>? metadata,
+    String? queueId,
+    int? queuePosition,
+    DateTime? availableAt,
+    bool clearAvailableAt = false,
     int? version,
   }) {
     return Task(
@@ -200,6 +210,9 @@ class Task {
       completedAt: clearCompletedAt ? null : completedAt ?? this.completedAt,
       schedules: schedules ?? this.schedules,
       metadata: metadata ?? this.metadata,
+      queueId: queueId ?? this.queueId,
+      queuePosition: queuePosition ?? this.queuePosition,
+      availableAt: clearAvailableAt ? null : availableAt ?? this.availableAt,
       version: version ?? this.version,
     );
   }
@@ -215,6 +228,10 @@ class Task {
     'updated_at': updatedAt.toUtc().toIso8601String(),
     'completed_at': completedAt?.toUtc().toIso8601String(),
     'metadata': metadata,
+    if (queueId != null) 'queue_id': queueId,
+    if (queuePosition != null) 'queue_position': queuePosition,
+    if (availableAt != null)
+      'available_at': availableAt!.toUtc().toIso8601String(),
     'schedules': schedules.map((schedule) => schedule.toJson()).toList(),
     'version': version,
   };
@@ -227,6 +244,7 @@ class Task {
       throw const FormatException('Task schedules must be a list.');
     }
     final rawMetadata = json['metadata'];
+    final rawQueueId = (json['queue_id'] as String?)?.trim();
     return Task(
       id: _requiredString(json, 'id'),
       title: _requiredString(json, 'title'),
@@ -244,6 +262,11 @@ class Task {
               (key, value) => MapEntry(key.toString(), value.toString()),
             )
           : const <String, String>{},
+      queueId: rawQueueId == null || rawQueueId.isEmpty ? null : rawQueueId,
+      queuePosition: (json['queue_position'] as num?)?.toInt(),
+      availableAt: json['available_at'] == null
+          ? null
+          : DateTime.parse(json['available_at']! as String).toLocal(),
       schedules: rawSchedules
           .map(
             (item) => TaskSchedule.fromJson(

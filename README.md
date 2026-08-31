@@ -32,6 +32,21 @@ The phone stores imported tasks locally and schedules them on Android. After a
 successful import, reminders continue to run when the Router, agent, or LAN
 connection is offline.
 
+### Sequential learning queues
+
+Tasks can be placed in a sequential queue with `queue_id` and a positive
+`queue_position`. The phone schedules only the first non-terminal task whose
+predecessors are completed. A queue task repeats its enabled daily schedules
+until completion; completing it disables its schedules and unlocks the next
+position on the next local calendar day. Locked tasks remain stored on the
+Router but do not produce notifications. Cancelled or archived queue tasks
+block progression and must be resolved explicitly.
+
+Queue completion is supported from both the Router CLI and the paired phone.
+Phone completion is written to a small local outbox first, then uploaded on
+the next available Router synchronization. This keeps a completion safe across
+temporary LAN interruptions without silently advancing the queue.
+
 The `.cnr/` directory is generated local state. It can contain personal tasks,
 paired-device metadata, pairing QR files, and runtime logs. It is ignored by
 Git and must never be committed.
@@ -130,6 +145,25 @@ dart run apps/router/bin/cnr.dart task create \
     ]
   }'
 ```
+
+For a queue task, add fields such as:
+
+```json
+{
+  "queue_id": "learning-week-1",
+  "queue_position": 1,
+  "schedules": [
+    {"id": "learning-week-1-day-1-0900", "kind": "daily", "time_of_day": "09:00", "timezone": "Europe/Istanbul", "enabled": true},
+    {"id": "learning-week-1-day-1-1300", "kind": "daily", "time_of_day": "13:00", "timezone": "Europe/Istanbul", "enabled": true},
+    {"id": "learning-week-1-day-1-1800", "kind": "daily", "time_of_day": "18:00", "timezone": "Europe/Istanbul", "enabled": true},
+    {"id": "learning-week-1-day-1-2300", "kind": "daily", "time_of_day": "23:00", "timezone": "Europe/Istanbul", "enabled": true}
+  ]
+}
+```
+
+The Router also exposes `POST /v1/tasks/<task_id>/complete` for an already
+paired phone. The request must contain `device_id`, `device_token`, a stable
+`operation_id`, and the task `expected_version`.
 
 Use a stable `operation_id` so retries do not create duplicate tasks. A
 successful Router response proves persistence or queueing; it does not by

@@ -32,6 +32,33 @@ void main() {
     expect(decoded.schedules.single.weekdays, [1, 3]);
   });
 
+  test('round trips sequential queue metadata', () {
+    final task = Task(
+      id: 'queue_task_2',
+      title: 'Second learning task',
+      body: '',
+      status: TaskStatus.pending,
+      createdAt: now,
+      updatedAt: now,
+      queueId: 'learning-week-1',
+      queuePosition: 2,
+      availableAt: DateTime(2026, 8, 25),
+      schedules: [
+        const TaskSchedule(
+          id: 'queue_schedule',
+          kind: ScheduleKind.daily,
+          timeOfDay: '09:00',
+          timezone: 'Europe/Istanbul',
+        ),
+      ],
+    );
+
+    final decoded = Task.fromJson(task.toJson());
+    expect(decoded.queueId, 'learning-week-1');
+    expect(decoded.queuePosition, 2);
+    expect(decoded.availableAt, DateTime(2026, 8, 25));
+  });
+
   test('calculates daily and weekly occurrences', () {
     const daily = TaskSchedule(
       id: 'daily',
@@ -63,6 +90,102 @@ void main() {
       timezone: 'Europe/Istanbul',
     );
     expect(validateSchedule(schedule), isNotEmpty);
+  });
+
+  test('only the queue head is schedulable', () {
+    final first = Task(
+      id: 'queue_1',
+      title: 'First',
+      body: '',
+      status: TaskStatus.pending,
+      createdAt: now,
+      updatedAt: now,
+      queueId: 'learning',
+      queuePosition: 1,
+      schedules: [
+        const TaskSchedule(
+          id: 'queue_1_schedule',
+          kind: ScheduleKind.daily,
+          timeOfDay: '09:00',
+          timezone: 'Europe/Istanbul',
+        ),
+      ],
+    );
+    final second = Task(
+      id: 'queue_2',
+      title: 'Second',
+      body: '',
+      status: TaskStatus.pending,
+      createdAt: now,
+      updatedAt: now,
+      queueId: 'learning',
+      queuePosition: 2,
+      availableAt: now,
+      schedules: [
+        const TaskSchedule(
+          id: 'queue_2_schedule',
+          kind: ScheduleKind.daily,
+          timeOfDay: '13:00',
+          timezone: 'Europe/Istanbul',
+        ),
+      ],
+    );
+
+    expect(activeQueueTask([first, second], 'learning', from: now), first);
+    expect(isQueueTaskActive(second, [first, second], from: now), isFalse);
+    expect(schedulableTasks([first, second], from: now), [first]);
+  });
+
+  test('next queue task waits for the next local day', () {
+    final first = Task(
+      id: 'queue_1',
+      title: 'First',
+      body: '',
+      status: TaskStatus.completed,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: now,
+      queueId: 'learning',
+      queuePosition: 1,
+      schedules: [
+        const TaskSchedule(
+          id: 'queue_1_schedule',
+          kind: ScheduleKind.daily,
+          timeOfDay: '09:00',
+          timezone: 'Europe/Istanbul',
+          enabled: false,
+        ),
+      ],
+    );
+    final second = Task(
+      id: 'queue_2',
+      title: 'Second',
+      body: '',
+      status: TaskStatus.pending,
+      createdAt: now,
+      updatedAt: now,
+      queueId: 'learning',
+      queuePosition: 2,
+      availableAt: nextLocalDayStart(now),
+      schedules: [
+        const TaskSchedule(
+          id: 'queue_2_schedule',
+          kind: ScheduleKind.daily,
+          timeOfDay: '09:00',
+          timezone: 'Europe/Istanbul',
+        ),
+      ],
+    );
+
+    expect(activeQueueTask([first, second], 'learning', from: now), isNull);
+    expect(
+      activeQueueTask(
+        [first, second],
+        'learning',
+        from: nextLocalDayStart(now).add(const Duration(minutes: 1)),
+      ),
+      second,
+    );
   });
 
   test('round trips a direct LAN pairing QR without device credentials', () {

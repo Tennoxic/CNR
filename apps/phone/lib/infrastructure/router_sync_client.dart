@@ -14,19 +14,29 @@ class SyncResult {
     required this.connected,
     required this.pulled,
     this.message,
+    this.pendingCompletions = 0,
   });
 
   final bool connected;
   final int pulled;
   final String? message;
+  final int pendingCompletions;
 
   bool get success => connected && message == null;
 }
 
 class RouterSyncException implements Exception {
-  const RouterSyncException(this.message);
+  const RouterSyncException(
+    this.message, {
+    this.code,
+    this.statusCode,
+    this.retryable = false,
+  });
 
   final String message;
+  final String? code;
+  final int? statusCode;
+  final bool retryable;
 
   @override
   String toString() => message;
@@ -108,6 +118,7 @@ class RouterSyncClient {
     }
 
     try {
+      await _flushPendingCompletions();
       final pullBody = await _postJson(
         endpoint: _endpoint(connection.routerUrl, '/v1/sync'),
         payload: {
@@ -143,8 +154,12 @@ class RouterSyncClient {
       final nextCursor = _requiredString(pullBody, 'cursor');
       await store.saveCursor(nextCursor);
       final tasks = await repository.loadTasks();
-      await scheduler.rescheduleAll(tasks);
-      return SyncResult(connected: true, pulled: changes.length);
+      await scheduler.rescheduleAll(schedulableTasks(tasks));
+      return SyncResult(
+        connected: true,
+        pulled: changes.length,
+        pendingCompletions: store.loadPendingCompletions().length,
+      );
     } on SocketException {
       return const SyncResult(
         connected: false,
@@ -171,6 +186,43 @@ class RouterSyncClient {
 
   Future<void> unpair() => store.clearConnection();
 
+  Future<bool> queueCompletion(Task task) async {
+    final completion = PendingTaskCompletion(
+      taskId: task.id,
+      operationId: 'phone-complete-${task.id}-v${task.version}',
+      expectedVersion: task.version,
+    );
+    await store.enqueueCompletion(completion);
+    await _flushPendingCompletions();
+    return !store.hasPendingCompletion(completion.operationId);
+  }
+
+  Future<void> _flushPendingCompletions() async {
+    final connection = store.loadConnection();
+    if (connection == null) return;
+
+    final pending = store.loadPendingCompletions();
+    for (final completion in pending) {
+      try {
+        await _postJson(
+          endpoint: _endpoint(
+            connection.routerUrl,
+            '/v1/tasks/${Uri.encodeComponent(completion.taskId)}/complete',
+          ),
+          payload: {
+            'device_id': connection.deviceId,
+            'device_token': connection.deviceToken,
+            'operation_id': completion.operationId,
+            'expected_version': completion.expectedVersion,
+          },
+        );
+        await store.removeCompletion(completion.operationId);
+      } on Object {
+        return;
+      }
+    }
+  }
+
   Future<Map<String, Object?>> _postJson({
     required Uri endpoint,
     required Map<String, Object?> payload,
@@ -193,8 +245,15 @@ class RouterSyncClient {
       }
       final body = decoded.map((key, value) => MapEntry(key.toString(), value));
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        final error = body['error'];
+        final errorMap = error is Map
+            ? error.map((key, value) => MapEntry(key.toString(), value))
+            : const <String, Object?>{};
         throw RouterSyncException(
           _errorMessage(body, 'The Router rejected the request.'),
+          code: errorMap['code'] as String?,
+          statusCode: response.statusCode,
+          retryable: errorMap['retryable'] == true,
         );
       }
       return body;

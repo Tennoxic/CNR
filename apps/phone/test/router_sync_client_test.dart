@@ -75,10 +75,55 @@ void main() {
     await router.stop();
     expect(await client.ping(), isFalse);
   });
+
+  test('uploads a local completion and clears it from the outbox', () async {
+    SharedPreferences.setMockInitialValues({});
+    final preferences = await SharedPreferences.getInstance();
+    final store = SyncStore(preferences);
+    final repository = InMemoryTaskRepository();
+    final scheduler = FakeNotificationScheduler();
+    final router = _FakeRouterServer();
+    await router.start();
+    addTearDown(() async {
+      await router.stop();
+      await scheduler.dispose();
+    });
+    final client = RouterSyncClient(
+      store: store,
+      repository: repository,
+      scheduler: scheduler,
+    );
+    final qr = CnrPairingData(
+      routerUrl: 'http://127.0.0.1:${router.port}',
+      routerId: 'router_test',
+      code: '123456',
+    ).toUri().toString();
+    await client.pairFromQr(rawQr: qr, name: 'CNR Phone');
+    final task = Task(
+      id: 'task_remote',
+      title: 'Remote reminder',
+      body: '',
+      status: TaskStatus.pending,
+      createdAt: DateTime(2026, 8, 25, 18),
+      updatedAt: DateTime(2026, 8, 25, 18),
+      schedules: [
+        TaskSchedule(
+          id: 'schedule_remote',
+          at: DateTime.now().add(const Duration(hours: 1)),
+          timezone: 'Europe/Istanbul',
+        ),
+      ],
+    );
+
+    expect(await client.queueCompletion(task), isTrue);
+    expect(router.completionRequests, 1);
+    expect(store.loadPendingCompletions(), isEmpty);
+  });
 }
 
 class _FakeRouterServer {
   HttpServer? _server;
+  var completionRequests = 0;
 
   int get port => _server!.port;
 
@@ -148,6 +193,39 @@ class _FakeRouterServer {
               },
             },
           ],
+        }),
+      );
+    } else if (request.method == 'POST' &&
+        request.uri.path == '/v1/tasks/task_remote/complete') {
+      completionRequests += 1;
+      request.response.write(
+        jsonEncode({
+          'task': {
+            'id': 'task_remote',
+            'title': 'Remote reminder',
+            'body': '',
+            'status': 'completed',
+            'priority': 'normal',
+            'source': 'codex',
+            'created_at': '2026-08-25T18:00:00Z',
+            'updated_at': '2026-08-25T18:00:00Z',
+            'completed_at': '2026-08-25T19:00:00Z',
+            'metadata': <String, String>{},
+            'schedules': [
+              {
+                'id': 'schedule_remote',
+                'kind': 'once',
+                'at': DateTime.now()
+                    .add(const Duration(hours: 1))
+                    .toUtc()
+                    .toIso8601String(),
+                'timezone': 'Europe/Istanbul',
+                'enabled': false,
+                'version': 1,
+              },
+            ],
+            'version': 2,
+          },
         }),
       );
     } else {

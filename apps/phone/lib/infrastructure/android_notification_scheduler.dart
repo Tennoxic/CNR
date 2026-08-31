@@ -113,12 +113,7 @@ class AndroidNotificationScheduler implements NotificationScheduler {
   Future<void> rescheduleAll(Iterable<Task> tasks) async {
     final schedules = <Map<String, Object?>>[];
     final now = DateTime.now();
-    for (final task in tasks) {
-      if (task.status == TaskStatus.completed ||
-          task.status == TaskStatus.cancelled ||
-          task.status == TaskStatus.archived) {
-        continue;
-      }
+    for (final task in schedulableTasks(tasks, from: now)) {
       for (final schedule in task.schedules) {
         final occurrence = nextOccurrence(schedule, from: now);
         if (schedule.enabled && occurrence != null) {

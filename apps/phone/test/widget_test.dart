@@ -119,6 +119,45 @@ void main() {
     expect(find.text('Daily · 22:00'), findsOneWidget);
   });
 
+  testWidgets('shows a queue task as locked without action buttons', (
+    tester,
+  ) async {
+    final now = DateTime.now();
+    final task = Task(
+      id: 'locked_task',
+      title: 'Locked queue task',
+      body: '',
+      status: TaskStatus.pending,
+      createdAt: now,
+      updatedAt: now,
+      queueId: 'learning',
+      queuePosition: 2,
+      schedules: [_dailySchedule('locked_schedule', '09:00')],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TaskCard(
+            task: task,
+            locked: true,
+            onTap: () {},
+            onComplete: null,
+            onSnooze: null,
+            onDelete: null,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Locked'), findsOneWidget);
+    expect(
+      find.text('Locked until the previous queue task is completed.'),
+      findsOneWidget,
+    );
+    expect(find.text('Complete'), findsNothing);
+  });
+
   testWidgets('changes the Router indicator between available states', (
     tester,
   ) async {

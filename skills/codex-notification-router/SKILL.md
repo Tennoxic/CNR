@@ -82,6 +82,34 @@ not create a duplicate when the same operation already exists. Accept
 `task_imported` only after the phone UI or a successful phone sync confirms
 local import and rescheduling.
 
+## Sequential queue workflow
+
+For a one-task-per-day learning rotation, put each task in the same queue with
+`queue_id` and a unique positive `queue_position`. Give every queue task the
+same enabled daily schedules when the user wants repeated reminders (for
+example `09:00`, `13:00`, `18:00`, and `23:00` in `Europe/Istanbul`).
+
+The first non-terminal task whose predecessors are completed is the only task
+the phone may schedule. Completing it disables its schedules and makes the
+next task available at the next local calendar day. A task with a future
+`available_at`, a missing predecessor, or a cancelled/archived predecessor is
+not active and must not produce notifications. Never advance a queue because
+of a cancel, delete, snooze, or skipped task; a blocked queue requires an
+explicit resolution.
+
+The paired phone may complete the active task through
+`POST /v1/tasks/<task_id>/complete`. It sends a stable `operation_id` and the
+expected task version; the phone keeps a small local completion outbox and
+retries it at the next synchronization when the LAN is temporarily
+unavailable. This endpoint is the explicit protocol-supported exception to
+the general rule against sending phone lifecycle changes back to the Router.
+
+When creating a rotation, verify the queue with `task list`, keep operation IDs
+stable for retries, and do not include an older standalone task unless the
+user explicitly asks for it. A successful task write still proves only Router
+persistence/queueing; it does not prove that the updated APK imported and
+scheduled the queue.
+
 ## Safety boundaries
 
 - Use the user's local timezone unless they specify another one.
@@ -89,8 +117,9 @@ local import and rescheduling.
   by default.
 - Do not expose secrets, device credentials, full task bodies, or QR payloads.
 - Keep local notification execution independent from Router availability.
-- Do not send phone completion, snooze, edit, cancel, or delete lifecycle
-  state back to the Router unless the protocol explicitly supports it.
+- Do not send phone snooze, edit, cancel, or delete lifecycle state back to the
+  Router unless the protocol explicitly supports it. Phone completion is
+  supported only through the queue completion endpoint described above.
 
 ## Operational states
 
@@ -104,4 +133,6 @@ local import and rescheduling.
 - `task_write_confirmed`: bounded task mutation returned terminal success.
 - `task_queued`: Router has the task and an active device exists.
 - `task_imported`: phone confirmed local import and scheduling.
+- `queue_blocked`: a queue cannot advance because the active task is not
+  available or an earlier task is not completed.
 - `task_failed`: a required operation failed.

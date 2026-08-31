@@ -9,6 +9,7 @@ class TaskCard extends StatelessWidget {
     required this.onComplete,
     required this.onSnooze,
     required this.onDelete,
+    this.locked = false,
     super.key,
   });
 
@@ -17,6 +18,7 @@ class TaskCard extends StatelessWidget {
   final VoidCallback? onComplete;
   final VoidCallback? onSnooze;
   final VoidCallback? onDelete;
+  final bool locked;
 
   @override
   Widget build(BuildContext context) {
@@ -38,7 +40,7 @@ class TaskCard extends StatelessWidget {
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),
-                  _StatusChip(status: task.status),
+                  _StatusChip(status: task.status, locked: locked),
                 ],
               ),
               if (task.body.isNotEmpty) ...[
@@ -81,28 +83,34 @@ class TaskCard extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton.icon(
-                    onPressed: onSnooze,
-                    icon: const Icon(Icons.snooze_outlined),
-                    label: const Text('Snooze'),
-                  ),
-                  const SizedBox(width: 4),
-                  FilledButton.tonalIcon(
-                    onPressed: onComplete,
-                    icon: const Icon(Icons.check),
-                    label: const Text('Complete'),
-                  ),
-                  const SizedBox(width: 4),
-                  IconButton(
-                    onPressed: onDelete,
-                    tooltip: 'Delete task',
-                    icon: const Icon(Icons.delete_outline),
-                  ),
-                ],
-              ),
+              if (locked)
+                Text(
+                  'Locked until the previous queue task is completed.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                )
+              else
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton.icon(
+                      onPressed: onSnooze,
+                      icon: const Icon(Icons.snooze_outlined),
+                      label: const Text('Snooze'),
+                    ),
+                    const SizedBox(width: 4),
+                    FilledButton.tonalIcon(
+                      onPressed: onComplete,
+                      icon: const Icon(Icons.check),
+                      label: const Text('Complete'),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      onPressed: onDelete,
+                      tooltip: 'Delete task',
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                  ],
+                ),
             ],
           ),
         ),
@@ -157,14 +165,15 @@ class TaskCard extends StatelessWidget {
 }
 
 class _StatusChip extends StatelessWidget {
-  const _StatusChip({required this.status});
+  const _StatusChip({required this.status, required this.locked});
 
   final TaskStatus status;
+  final bool locked;
 
   @override
   Widget build(BuildContext context) {
     return Chip(
-      label: Text(_statusLabel(status)),
+      label: Text(locked ? 'Locked' : _statusLabel(status)),
       visualDensity: VisualDensity.compact,
     );
   }

@@ -175,6 +175,15 @@ class RouterService {
       updatedAt: now,
       schedules: schedules,
       metadata: _parseMetadata(request['metadata']),
+      queueId: _parseOptionalString(request['queue_id'], 'queue_id'),
+      queuePosition: _parseOptionalInt(
+        request['queue_position'],
+        'queue_position',
+      ),
+      availableAt: _parseOptionalDateTime(
+        request['available_at'],
+        'available_at',
+      ),
     );
     _validateTaskForCreation(task);
     _state.tasks[task.id] = task;
@@ -241,6 +250,19 @@ class RouterService {
     return _changeStatus(taskId, request, TaskStatus.completed);
   }
 
+  Future<Map<String, Object?>> completeTaskFromDevice(
+    String taskId,
+    Map<String, Object?> request,
+  ) async {
+    await _ready();
+    final deviceId = _requiredString(request, 'device_id');
+    final deviceToken = _requiredString(request, 'device_token');
+    final device = _authorizedDevice(deviceId, deviceToken);
+    _state.devices[deviceId] = device.copyWith(lastSeenAt: _now());
+    await _save();
+    return completeTask(taskId, request);
+  }
+
   Future<Map<String, Object?>> cancelTask(
     String taskId,
     Map<String, Object?> request,
@@ -258,6 +280,13 @@ class RouterService {
     if (existingOperation != null) return existingOperation;
     final task = _taskOrThrow(taskId);
     _checkExpectedVersion(task, request['expected_version']);
+    if (task.queueId != null &&
+        !isQueueTaskActive(task, _state.tasks.values, from: _now())) {
+      throw const RouterServiceException(
+        'queue_blocked',
+        'Only the active queue task can be changed.',
+      );
+    }
     final untilRaw = _requiredString(request, 'until');
     final until = DateTime.parse(untilRaw).toLocal();
     if (!until.isAfter(_now())) {
@@ -272,9 +301,15 @@ class RouterService {
       at: until,
       timezone: (request['timezone'] as String?) ?? 'local',
     );
+    final schedules = task.queueId == null
+        ? [schedule]
+        : [
+            ...task.schedules.where((item) => item.kind != ScheduleKind.once),
+            schedule,
+          ];
     final updated = task.copyWith(
       status: TaskStatus.snoozed,
-      schedules: [schedule],
+      schedules: schedules,
       clearCompletedAt: true,
       updatedAt: _now(),
       version: task.version + 1,
@@ -382,6 +417,13 @@ class RouterService {
     if (existingOperation != null) return existingOperation;
     final task = _taskOrThrow(taskId);
     _checkExpectedVersion(task, request['expected_version']);
+    if (task.queueId != null &&
+        !isQueueTaskActive(task, _state.tasks.values, from: _now())) {
+      throw const RouterServiceException(
+        'queue_blocked',
+        'Only the active queue task can be changed.',
+      );
+    }
     final now = _now();
     final updated = task.copyWith(
       status: status,
@@ -392,13 +434,27 @@ class RouterService {
       version: task.version + 1,
     );
     _state.tasks[taskId] = updated;
+    Task? nextTask;
+    if (status == TaskStatus.completed && task.queueId != null) {
+      final candidate = nextQueueTask(task, _state.tasks.values);
+      if (candidate != null && !isTerminalTask(candidate)) {
+        nextTask = candidate.copyWith(
+          availableAt: nextLocalDayStart(now),
+          updatedAt: now,
+          version: candidate.version + 1,
+        );
+        _state.tasks[candidate.id] = nextTask;
+      }
+    }
     final response = _mutationResponse(
       state: _deliveryState,
       task: updated,
       operationId: operationId,
+      nextTask: nextTask,
     );
     _state.operations[operationId] = response;
     _appendEvent(updated, 'upsert');
+    if (nextTask != null) _appendEvent(nextTask, 'upsert');
     await _save();
     return response;
   }
@@ -438,6 +494,20 @@ class RouterService {
     final errors = validateTask(task);
     if (errors.isNotEmpty) {
       throw RouterServiceException('invalid_task', errors.join('; '));
+    }
+    if (task.queueId != null) {
+      final duplicate = _state.tasks.values.any(
+        (existing) =>
+            existing.id != task.id &&
+            existing.queueId == task.queueId &&
+            existing.queuePosition == task.queuePosition,
+      );
+      if (duplicate) {
+        throw const RouterServiceException(
+          'queue_conflict',
+          'A task with this queue position already exists.',
+        );
+      }
     }
     for (final schedule in task.schedules) {
       if (schedule.kind == ScheduleKind.once &&
@@ -491,12 +561,14 @@ class RouterService {
     required String state,
     required Task task,
     required String operationId,
+    Task? nextTask,
   }) {
     return {
       'protocol_version': 1,
       'state': state,
       'operation_id': operationId,
       'task': task.toJson(),
+      if (nextTask != null) 'next_task': nextTask.toJson(),
       'delivery': {
         'paired_devices': _activeDevices.length,
         'queued_devices': _activeDevices.length,
@@ -551,6 +623,35 @@ class RouterService {
   Map<String, String> _parseMetadata(Object? raw) {
     if (raw is! Map) return const <String, String>{};
     return raw.map((key, value) => MapEntry(key.toString(), value.toString()));
+  }
+
+  String? _parseOptionalString(Object? raw, String key) {
+    if (raw == null) return null;
+    if (raw is! String) {
+      throw RouterServiceException('invalid_task', '$key must be a string.');
+    }
+    final value = raw.trim();
+    return value.isEmpty ? null : value;
+  }
+
+  int? _parseOptionalInt(Object? raw, String key) {
+    if (raw == null) return null;
+    if (raw is! num || raw.toInt().toDouble() != raw.toDouble()) {
+      throw RouterServiceException('invalid_task', '$key must be an integer.');
+    }
+    return raw.toInt();
+  }
+
+  DateTime? _parseOptionalDateTime(Object? raw, String key) {
+    if (raw == null) return null;
+    if (raw is! String) {
+      throw RouterServiceException('invalid_task', '$key must be an instant.');
+    }
+    try {
+      return DateTime.parse(raw).toLocal();
+    } on FormatException {
+      throw RouterServiceException('invalid_task', '$key must be an instant.');
+    }
   }
 
   String _requiredString(Map<String, Object?> values, String key) {

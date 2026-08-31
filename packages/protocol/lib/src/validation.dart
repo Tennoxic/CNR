@@ -53,6 +53,16 @@ List<String> validateTask(Task task) {
   if (task.title.trim().isEmpty) errors.add('task title is required');
   if (task.version < 1) errors.add('task version must be positive');
   if (task.schedules.isEmpty) errors.add('at least one schedule is required');
+  final hasQueueId = task.queueId != null && task.queueId!.trim().isNotEmpty;
+  if (hasQueueId != (task.queuePosition != null)) {
+    errors.add('queue_id and queue_position must be provided together');
+  }
+  if (task.queuePosition != null && task.queuePosition! < 1) {
+    errors.add('queue_position must be positive');
+  }
+  if (!hasQueueId && task.availableAt != null) {
+    errors.add('available_at requires a queue task');
+  }
   for (final schedule in task.schedules) {
     errors.addAll(validateSchedule(schedule));
   }

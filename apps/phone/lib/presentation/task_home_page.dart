@@ -183,7 +183,12 @@ class _TaskHomePageState extends State<TaskHomePage> {
       if (!mounted) return;
       final changed = await Navigator.of(context).push<bool>(
         MaterialPageRoute(
-          builder: (_) => TaskDetailPage(service: widget.service, task: task),
+          builder: (_) => TaskDetailPage(
+            service: widget.service,
+            task: task,
+            locked: task.queueId != null && !isQueueTaskActive(task, _tasks),
+            onCompleted: _syncCompletion,
+          ),
         ),
       );
       if (changed == true) {
@@ -194,8 +199,7 @@ class _TaskHomePageState extends State<TaskHomePage> {
 
     try {
       if (interaction.action == NotificationAction.complete) {
-        await widget.service.completeTask(task);
-        _showMessage('Task completed.');
+        await _completeTask(task);
       } else {
         await widget.service.snoozeTask(task);
         _showMessage('Task snoozed for 10 minutes.');
@@ -233,11 +237,33 @@ class _TaskHomePageState extends State<TaskHomePage> {
 
   Future<void> _complete(Task task) async {
     try {
-      await widget.service.completeTask(task);
+      await _completeTask(task);
       await _loadTasks();
-      _showMessage('Task completed.');
     } catch (error) {
       _showError(error);
+    }
+  }
+
+  Future<void> _completeTask(Task task) async {
+    final synced = await _completeLocallyAndSync(task);
+    _showMessage(
+      synced
+          ? 'Task completed.'
+          : 'Task completed locally; Router sync is pending.',
+    );
+  }
+
+  Future<bool> _completeLocallyAndSync(Task task) async {
+    await widget.service.completeTask(task);
+    return _syncCompletion(task);
+  }
+
+  Future<bool> _syncCompletion(Task task) async {
+    if (widget.syncClient == null) return true;
+    try {
+      return await widget.syncClient!.queueCompletion(task);
+    } on Object {
+      return false;
     }
   }
 
@@ -442,22 +468,35 @@ class _TaskHomePageState extends State<TaskHomePage> {
             padding: const EdgeInsets.only(bottom: 10),
             child: TaskCard(
               task: task,
+              locked: task.queueId != null && !isQueueTaskActive(task, _tasks),
               onTap: () async {
                 final changed = await Navigator.of(context).push<bool>(
                   MaterialPageRoute(
-                    builder: (_) =>
-                        TaskDetailPage(service: widget.service, task: task),
+                    builder: (_) => TaskDetailPage(
+                      service: widget.service,
+                      task: task,
+                      locked:
+                          task.queueId != null &&
+                          !isQueueTaskActive(task, _tasks),
+                      onCompleted: _syncCompletion,
+                    ),
                   ),
                 );
                 if (changed == true) await _loadTasks();
               },
-              onComplete: task.status == TaskStatus.completed
+              onComplete:
+                  task.status == TaskStatus.completed ||
+                      (task.queueId != null && !isQueueTaskActive(task, _tasks))
                   ? null
                   : () => _complete(task),
-              onSnooze: task.status == TaskStatus.completed
+              onSnooze:
+                  task.status == TaskStatus.completed ||
+                      (task.queueId != null && !isQueueTaskActive(task, _tasks))
                   ? null
                   : () => _snooze(task),
-              onDelete: () => _deleteTask(task),
+              onDelete: task.queueId != null && !isQueueTaskActive(task, _tasks)
+                  ? null
+                  : () => _deleteTask(task),
             ),
           ),
         ),

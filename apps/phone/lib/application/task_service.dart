@@ -100,6 +100,12 @@ class TaskService {
   }
 
   Future<Task> completeTask(Task task) async {
+    final tasks = await _repository.loadTasks();
+    if (task.queueId != null && !isQueueTaskActive(task, tasks, from: _now())) {
+      throw const TaskValidationException(
+        'Only the active queue task can be completed.',
+      );
+    }
     await _cancelSchedules(task);
     final now = _now();
     final completed = task.copyWith(
@@ -110,6 +116,23 @@ class TaskService {
       version: task.version + 1,
     );
     await _repository.saveTask(completed);
+    if (task.queueId != null) {
+      final next = nextQueueTask(task, tasks);
+      final unlocked = next == null || isTerminalTask(next)
+          ? null
+          : next.copyWith(
+              availableAt: nextLocalDayStart(now),
+              updatedAt: now,
+              version: next.version + 1,
+            );
+      if (unlocked != null) await _repository.saveTask(unlocked);
+      final updatedTasks = [
+        ...tasks.where((item) => item.id != task.id && item.id != next?.id),
+        completed,
+        ...?unlocked == null ? null : [unlocked],
+      ];
+      await _scheduler.rescheduleAll(schedulableTasks(updatedTasks, from: now));
+    }
     return completed;
   }
 
@@ -165,6 +188,12 @@ class TaskService {
     Task task, {
     Duration duration = const Duration(minutes: 10),
   }) async {
+    final tasks = await _repository.loadTasks();
+    if (task.queueId != null && !isQueueTaskActive(task, tasks, from: _now())) {
+      throw const TaskValidationException(
+        'Only the active queue task can be snoozed.',
+      );
+    }
     await _cancelSchedules(task);
     final now = _now();
     final snoozedSchedule = TaskSchedule(
@@ -172,10 +201,20 @@ class TaskService {
       at: now.add(duration),
       timezone: _timezone,
     );
+    final preservedSchedules = task.queueId == null
+        ? const <TaskSchedule>[]
+        : task.schedules
+              .where((item) => item.kind != ScheduleKind.once)
+              .toList(growable: false);
     final snoozed = task.copyWith(
       status: TaskStatus.snoozed,
       updatedAt: now,
-      schedules: [snoozedSchedule],
+      schedules: [
+        ...preservedSchedules.isEmpty && task.queueId != null
+            ? task.schedules
+            : preservedSchedules,
+        snoozedSchedule,
+      ],
       clearCompletedAt: true,
       version: task.version + 1,
     );
@@ -197,6 +236,11 @@ class TaskService {
   }
 
   Future<void> deleteTask(Task task) async {
+    if (task.queueId != null) {
+      throw const TaskValidationException(
+        'Queued tasks cannot be deleted; complete the queue in order.',
+      );
+    }
     await _cancelSchedules(task);
     await _repository.deleteTask(task.id);
   }
@@ -208,6 +252,7 @@ class TaskService {
     final cutoff = now.subtract(retention);
     final tasks = await _repository.loadTasks();
     final expired = tasks.where((task) {
+      if (task.queueId != null) return false;
       final terminal =
           task.status == TaskStatus.completed ||
           task.status == TaskStatus.cancelled ||
@@ -226,7 +271,7 @@ class TaskService {
   }
 
   Future<void> rescheduleAll(Iterable<Task> tasks) {
-    return _scheduler.rescheduleAll(tasks);
+    return _scheduler.rescheduleAll(schedulableTasks(tasks, from: _now()));
   }
 
   Future<void> _cancelSchedules(Task task) async {

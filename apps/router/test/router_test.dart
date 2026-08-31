@@ -80,6 +80,72 @@ void main() {
     expect((await service.listTasks()).single['title'], 'Review CNR');
   });
 
+  test(
+    'enforces queue order and unlocks the next task on the next day',
+    () async {
+      final firstResponse = await service.createTask(
+        _createQueueRequest('queue_create_1', position: 1),
+      );
+      final secondResponse = await service.createTask(
+        _createQueueRequest('queue_create_2', position: 2),
+      );
+      final first = (firstResponse['task']! as Map).cast<String, Object?>();
+      final second = (secondResponse['task']! as Map).cast<String, Object?>();
+
+      expect(
+        () => service.completeTask(second['id']! as String, {
+          'operation_id': 'queue_complete_out_of_order',
+          'expected_version': second['version'],
+        }),
+        throwsA(
+          isA<RouterServiceException>().having(
+            (error) => error.code,
+            'code',
+            'queue_blocked',
+          ),
+        ),
+      );
+
+      final completed = await service.completeTask(first['id']! as String, {
+        'operation_id': 'queue_complete_1',
+        'expected_version': first['version'],
+      });
+      final completedTask = (completed['task']! as Map).cast<String, Object?>();
+      final unlocked = (completed['next_task']! as Map).cast<String, Object?>();
+
+      expect(completedTask['status'], 'completed');
+      expect(unlocked['id'], second['id']);
+      expect(unlocked['version'], 2);
+      expect(
+        DateTime.parse(unlocked['available_at']! as String).toLocal(),
+        DateTime(2026, 8, 25),
+      );
+      expect(
+        (await service.listTasks()).map((task) => task['status']),
+        containsAll(<String>['completed', 'pending']),
+      );
+    },
+  );
+
+  test('rejects duplicate positions inside one queue', () async {
+    await service.createTask(
+      _createQueueRequest('queue_duplicate_1', position: 1),
+    );
+
+    expect(
+      () => service.createTask(
+        _createQueueRequest('queue_duplicate_2', position: 1),
+      ),
+      throwsA(
+        isA<RouterServiceException>().having(
+          (error) => error.code,
+          'code',
+          'queue_conflict',
+        ),
+      ),
+    );
+  });
+
   test('pairs a device and syncs task changes', () async {
     final pairing = await service.createPairingCode();
     final paired = await service.completePairing({
@@ -148,6 +214,53 @@ void main() {
     final syncBody = jsonDecode(await syncResponse.readAsString()) as Map;
     expect(syncBody['changes'], hasLength(1));
   });
+
+  test(
+    'paired device can complete the active queue task through HTTP',
+    () async {
+      final api = RouterApi(service);
+      final pairing = await service.createPairingCode();
+      final pairResponse = await api.call(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/v1/pair'),
+          body: jsonEncode({
+            'code': pairing['code'],
+            'device_id': 'phone_complete',
+            'name': 'HTTP Phone',
+          }),
+        ),
+      );
+      final pairBody = jsonDecode(await pairResponse.readAsString()) as Map;
+      final deviceToken = pairBody['device_token']! as String;
+      final firstResponse = await service.createTask(
+        _createQueueRequest('http_queue_1', position: 1),
+      );
+      await service.createTask(
+        _createQueueRequest('http_queue_2', position: 2),
+      );
+      final first = (firstResponse['task']! as Map).cast<String, Object?>();
+
+      final completeResponse = await api.call(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/v1/tasks/${first['id']}/complete'),
+          body: jsonEncode({
+            'device_id': 'phone_complete',
+            'device_token': deviceToken,
+            'operation_id': 'http_queue_complete_1',
+            'expected_version': first['version'],
+          }),
+        ),
+      );
+      final completeBody =
+          jsonDecode(await completeResponse.readAsString()) as Map;
+
+      expect(completeResponse.statusCode, 200);
+      expect((completeBody['task'] as Map)['status'], 'completed');
+      expect(completeBody['next_task'], isA<Map>());
+    },
+  );
 }
 
 Map<String, Object?> _createRequest(String operationId) => {
@@ -164,4 +277,13 @@ Map<String, Object?> _createRequest(String operationId) => {
       'enabled': true,
     },
   ],
+};
+
+Map<String, Object?> _createQueueRequest(
+  String operationId, {
+  required int position,
+}) => {
+  ..._createRequest(operationId),
+  'queue_id': 'learning-week-test',
+  'queue_position': position,
 };

@@ -58,6 +58,17 @@ class RouterApi {
         ),
       );
     }
+    if (request.method == 'POST' &&
+        segments.length == 4 &&
+        segments[0] == 'v1' &&
+        segments[1] == 'tasks' &&
+        segments[3] == 'complete') {
+      final payload = await _jsonBody(request);
+      return _ok(
+        requestId,
+        await service.completeTaskFromDevice(segments[2], payload),
+      );
+    }
     throw const RouterServiceException('not_found', 'Endpoint was not found.');
   }
 
@@ -101,6 +112,7 @@ class RouterApi {
           'forbidden_device' => 403,
           'not_found' => 404,
           'version_conflict' => 409,
+          'queue_blocked' || 'queue_conflict' => 409,
           'invalid_json' ||
           'invalid_request' ||
           'invalid_task' ||

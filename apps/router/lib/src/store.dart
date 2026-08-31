@@ -97,7 +97,7 @@ class RouterState {
   List<SyncEvent> events;
 
   Map<String, Object?> toJson() => {
-    'schema_version': 3,
+    'schema_version': 4,
     'router_id': routerId,
     'cursor': cursor,
     'tasks': tasks.values.map((task) => task.toJson()).toList(),
